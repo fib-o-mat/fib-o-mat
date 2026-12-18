@@ -25,6 +25,12 @@ from fibomat.units import scale_factor, unit
 __all__ = ['FEIStreamFile', 'stream_file_impl']
 
 
+def _time_resolution_ns(dac16bit: bool, time_low_res: t.Union[bool, str]) -> int:
+    """Time resolution of the stream file in ns: 25 ns with a 16 bit converter (unless ``time_low_res == 'low'``),
+    100 ns otherwise."""
+    return 25 if dac16bit and time_low_res != 'low' else 100
+
+
 def stream_file_impl(
     n_rep: int = 1, margin: float = 0.9, dac16bit: bool = True, hfw_rounding: bool = True,
     time_low_res: t.Union[bool, str] = True
@@ -58,7 +64,8 @@ def stream_file_impl(
         Callable: save function for the :class:`~fibomat.default_backends.SpotListBackend`
 
     Raises:
-        ValueError: Raised if n_rep is smaller than 1 or margin is not in [0.1, 1].
+        ValueError: Raised if n_rep is smaller than 1 or margin is not in [0.1, 1]. When saving, raised if a dwell time
+            is 0 after rounding to the time resolution (stream files must not contain dwell times of 0).
     """
     if int(n_rep) != n_rep or n_rep < 1:
         raise ValueError(f'n_rep must be an integer which is not smaller than 1, got {n_rep}.')
@@ -67,22 +74,17 @@ def stream_file_impl(
 
     def streamfile_type() -> t.Tuple[int, int, int, str]:
         """Resolutions of the positions (x, y) and the time (ns) and the header line of the stream file."""
+        time_unit = _time_resolution_ns(dac16bit, time_low_res)  # [ns]
         if dac16bit:
             x_res = 65536  # 2^16 = 65536
             # actually the user manual is lying, y resolution is the same you just can't see it on the screen anymore
             y_res = x_res  # 56576
-            if time_low_res == 'low':
-                time_unit = 100  # [ns]
-                header = 's16\n'
-            else:
-                time_unit = 25  # [ns]
-                header = 's16,25ns\n'
+            header = 's16\n' if time_unit == 100 else 's16,25ns\n'
         else:
             x_res = 4095  # 2^12 = 4095
             # resolution is smaller in y direction. Ref. user manual.
             y_res = 3816
             header = 's\n'
-            time_unit = 100  # [ns]
             if not time_low_res:
                 warnings.warn("High resolution is not allowed with 12 bit DAC. Using 'low' instead", stacklevel=3)
 
@@ -127,6 +129,17 @@ def stream_file_impl(
         dwell_points[:, 2] *= (scale_factor(unit('ns'), base_dwell_time) * base_dwell_time.magnitude) / time_unit
         dwell_points = dwell_points.round()
 
+        # A dwell time of 0 is not valid in a stream file. It is checked before the file is opened, so no incomplete
+        # file is left behind.
+        n_zero = int(np.count_nonzero(dwell_points[:, 2] <= 0))
+        if n_zero:
+            raise ValueError(
+                f'{n_zero} of {len(dwell_points)} dwell times are 0 after rounding to the time resolution of the stream '
+                f'file ({time_unit} ns). Stream files must not contain dwell times of 0. Round the dwell times to '
+                f'multiples of {time_unit} ns along the path and leave out the spots with 0 (e.g. with '
+                f'PixelSpiral(..., time_quantum={time_unit} * unit("ns"), skip_zero_dwell=True)).'
+            )
+
         path = pathlib.Path(filename)
         path = path.with_name(path.name.split('.', 1)[0] + f'(HFW={hfw:0.0f}{parameters["length_unit"]:~P})' + '.str')
 
@@ -149,7 +162,9 @@ def stream_file_impl(
 
 class FEIStreamFile(SpotListBackend):
     """Rasterizes all patterns and saves them as FEI stream file (see :func:`stream_file_impl`). The base dwell time is
-    0.1 µs and the positions are in µm. The saved file name contains the horizontal field width (HFW)."""
+    the time resolution of the stream file (25 ns, or 100 ns with ``time_low_res='low'`` or a 12 bit converter), so the
+    dwell times are rounded only once, to this resolution. The positions are in µm. The saved file name contains the
+    horizontal field width (HFW)."""
 
     def __init__(
         self,
@@ -173,7 +188,9 @@ class FEIStreamFile(SpotListBackend):
         """
         super().__init__(
             save_impl=stream_file_impl(n_rep, margin, dac16bit, hfw_rounding, time_low_res),
-            base_dwell_time=0.1 * unit('µs'),
+            # The base dwell time must be the time resolution of the stream file: the spot list backend rounds the dwell
+            # times to multiples of it before they are saved (with 0.1 µs, a 25 ns file only had 100 ns steps).
+            base_dwell_time=_time_resolution_ns(dac16bit, time_low_res) * unit('ns'),
             length_unit=unit('µm'),
             time_unit=unit('µs'),
             description=description,

@@ -3,6 +3,9 @@
 All notable changes to this project are documented in this file.
 
 ## [Unreleased]
+## Fixed
+- `FEIStreamFile`: the dwell times of stream files with 25 ns resolution (`s16,25ns`, the default) were rounded to multiples of 100 ns, and dwell times below 50 ns became 0. The base dwell time of the backend was 0.1 µs, and since the rework of `SpotListBackend` the dwell times are rounded to multiples of the base dwell time before the stream file converts them to its time resolution. The base dwell time is now the time resolution of the stream file (25 ns, or 100 ns with `time_low_res='low'` or a 12 bit converter), so the dwell times are rounded only once.
+- `FEIStreamFile` and `stream_file_impl` raise `ValueError` instead of writing dwell times of 0 (no file is written).
 
 ## [0.9.2] - 2026-12-18
 

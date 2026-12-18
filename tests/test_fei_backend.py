@@ -228,6 +228,33 @@ class TestStreamFile:
             layout.export(FEIStreamFile).save(tmp_path / 'pattern.txt')
         assert created_file(tmp_path).name == 'pattern(HFW=1µm).str'
 
+    @staticmethod
+    def spots(dwell_time):
+        """Two spots (so the field of view has a width) with the given dwell time."""
+        layout = Layout()
+        site = layout.create_site(um(0, 0), um(5, 5))
+        for x in (-1, 1):
+            site.create_pattern(Spot((x, 0)) * unit('µm'), Mill(dwell_time, 1), zero_d.SingleSpot())
+        return layout
+
+    @pytest.mark.parametrize('dwell_ns, options, expected', [
+        (25, {}, 1), (50, {}, 2), (75, {}, 3), (125, {}, 5),             # 25 ns resolution
+        (100, {'time_low_res': 'low'}, 1), (300, {'time_low_res': 'low'}, 3),   # 100 ns resolution
+    ])
+    def test_dwell_times_are_rounded_only_to_the_time_resolution(self, tmp_path, dwell_ns, options, expected):
+        # regression: with a base dwell time of 0.1 µs, the spot list backend rounded to 100 ns first, so 25 and
+        # 50 ns became 0 and 75 and 125 ns became 100 ns in a 25 ns stream file
+        self.spots(dwell_ns * unit('ns')).export(FEIStreamFile, **options).save(tmp_path / 'pattern.txt')
+        points = np.loadtxt(created_file(tmp_path), skiprows=3, dtype=int)
+        assert np.all(points[:, 0] == expected)
+
+    @pytest.mark.parametrize('dwell_ns, options', [(10, {}), (40, {'time_low_res': 'low'})])
+    def test_dwell_times_of_zero_are_refused(self, tmp_path, dwell_ns, options):
+        exported = self.spots(dwell_ns * unit('ns')).export(FEIStreamFile, **options)
+        with pytest.raises(ValueError, match='dwell times are 0'):
+            exported.save(tmp_path / 'pattern.txt')
+        assert not list(tmp_path.iterdir())  # no (incomplete) file is written
+
     def test_description(self):
         assert self.export(description='design').description == 'design'
 
